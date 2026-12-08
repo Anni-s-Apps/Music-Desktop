@@ -1,17 +1,26 @@
-# desktop_music_player
+# AnRit Music (`Music-Desktop`)
 
-A new Flutter project.
+A modern, local-first Windows desktop music player built by **Anni** ([Anni-s-Apps](https://github.com/Anni-s-Apps)) with Flutter.
 
-## Getting Started
+## Highlights
 
-This project is a starting point for a Flutter application.
+- **Modern Desktop Shell**: Custom title bar, adaptive sidebar, keyboard shortcuts, and Discord Rich Presence integration.
+- **Sub-Windows & Visuals**: Dedicated Canvas window and Dynamic Island mini-player experience.
+- **Audio Engine**: Built on `just_audio` + `media_kit` for Windows with local library management, playlists, lyrics, and offline downloads.
+- **Local-First Storage**: Fast local persistence powered by Isar.
 
-A few resources to get you started if this is your first Flutter project:
+## Contributing
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+We are **happy to collaborate!** If you want to improve AnRit Music, fix bugs, or suggest features:
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+1. Fork this repository.
+2. Create a feature branch (`git checkout -b feat/your-feature`).
+3. Commit your changes cleanly and open a Pull Request here.
+
+Please read the [LICENSE](LICENSE) before contributing or using this codebase.
+
+## License
+
+This project is **Source-Available (All Rights Reserved)** under the [AnRit Music License](LICENSE):
+- Open for viewing, personal local builds, and Pull Request contributions.
+- **Not** permitted for reselling, commercial use, rebranding, redistribution, or copying/reusing code in other projects without written permission.
