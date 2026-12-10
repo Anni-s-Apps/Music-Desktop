@@ -1,0 +1,62 @@
+name: CI
+
+# Windows-only app (see pubspec.yaml / windows/): this workflow only
+# builds and checks the Windows desktop target.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Analyze, test & build (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.47.6"
+          cache: true
+
+      - name: Setup MSVC (required for Windows desktop build)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Existing codebase has info/warning-level lints, so only fail on
+      # errors for now. Tighten this (drop the flags) once they are fixed.
+      - name: Analyze
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+
+      - name: Build Windows (release)
+        run: flutter build windows --release
+
+      - name: Upload portable build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnRit-Music-Windows-x64-${{ github.sha }}
+          path: build/windows/x64/runner/Release
+          if-no-files-found: error
+          retention-days: 14
