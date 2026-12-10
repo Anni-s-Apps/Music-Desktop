@@ -90,7 +90,19 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
 
     // Track queue changes so artwork stack has fresh data.
     _queueSub = player.aniplixPlayer.queue.listen((q) {
-      if (mounted) setState(() => _queue = q);
+      if (!mounted) return;
+      setState(() {
+        _queue = q;
+        if (_transFrom == null && q.isNotEmpty) {
+          final currentId = player.aniplixPlayer.mediaItem.value?.id;
+          final syncedIdx = currentId != null
+              ? q.indexWhere((m) => m.id == currentId)
+              : player.aniplixPlayer.currentPlayingIdx;
+          if (syncedIdx != -1) {
+            _currentIdx = syncedIdx.clamp(0, q.length - 1);
+          }
+        }
+      });
     });
 
     // Track player-initiated song changes (auto-next, queue tap, etc.)
@@ -530,6 +542,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                         }
                         return ReorderableListView.builder(
                           scrollController: scrollController,
+                          buildDefaultDragHandles: false,
+                          proxyDecorator: (child, index, animation) {
+                            return AnimatedBuilder(
+                              animation: animation,
+                              builder: (context, child) {
+                                final t = Curves.easeInOut
+                                    .transform(animation.value);
+                                return Material(
+                                  elevation: 6.0 * t,
+                                  color: context.appColors.cardBgColor,
+                                  borderRadius: BorderRadius.circular(12),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: child,
+                                );
+                              },
+                              child: child,
+                            );
+                          },
                           itemCount: queue.length,
                           onReorderItem: (oldIndex, newIndex) {
                             player.aniplixPlayer.moveQueueItem(
@@ -630,7 +660,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                                   );
                                 }
                               },
-                              child: itemWidget,
+                              child: ReorderableDelayedDragStartListener(
+                                index: index,
+                                child: itemWidget,
+                              ),
                             );
                           },
                         );

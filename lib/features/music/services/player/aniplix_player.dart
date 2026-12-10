@@ -1839,11 +1839,10 @@ class AniplixMusicPlayer extends BaseAudioHandler
   Future<void> moveQueueItem(int oldIndex, int newIndex) async {
     final currentQueue = queue.value;
     if (oldIndex < 0 || oldIndex >= currentQueue.length) return;
-    if (newIndex < 0 || newIndex > currentQueue.length) return;
+    if (newIndex < 0 || newIndex >= currentQueue.length) return;
+    if (oldIndex == newIndex) return;
 
     final temp = List<MediaItem>.from(currentQueue);
-    if (oldIndex < newIndex) newIndex--;
-    newIndex = newIndex.clamp(0, temp.length - 1);
     final item = temp.removeAt(oldIndex);
     temp.insert(newIndex, item);
     queue.add(temp);
