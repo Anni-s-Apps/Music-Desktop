@@ -31,6 +31,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # flutter-action's setup script needs `unzip`, which current
+      # windows-latest runners no longer ship in PATH.
+      - name: Install unzip
+        run: choco install unzip -y --no-progress
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
