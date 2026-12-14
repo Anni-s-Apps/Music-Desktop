@@ -64,11 +64,15 @@ Installer (requires [Inno Setup](https://jrsoftware.org/isinfo.php)):
 # Output: installer_output\
 ```
 
-Releases are also built automatically by GitHub Actions — see
-`.github/workflows/release.yml`. Pull requests to main, pushes to main and
-manual branch runs analyze, test and upload the setup EXE and portable ZIP
-as workflow artifacts. A version tag such as `v1.0.0` also publishes those
-two files on GitHub Releases. The tag takes precedence over the manual version.
+[Download the latest Windows installer](https://github.com/Anni-s-Apps/Music-Desktop/releases/latest).
+Choose the setup EXE to install or the portable ZIP to unpack.
+
+`.github/workflows/release.yml` analyzes, tests and packages the app. A push
+or merge to main publishes both files on GitHub Releases after checks pass.
+Changes limited to this README and the workflow skip the branch build.
+The release uses the pubspec version if newer, otherwise it increments the
+latest patch version. A tag such as `v1.2.0` sets an explicit version.
+Pull requests and manual branch runs only upload workflow artifacts.
 
 ### Windows media controls
 
