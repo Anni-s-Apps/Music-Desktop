@@ -56,6 +56,14 @@ jobs:
         with:
           arch: x64
 
+      # CargoKit resolves each path component with Get-Item, which skips hidden AppData.
+      - name: Use a visible Pub cache for Windows plugins
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'pub-cache'
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          "PUB_CACHE=$cache" >> $env:GITHUB_ENV
+
       - name: Install dependencies
         run: flutter pub get
 

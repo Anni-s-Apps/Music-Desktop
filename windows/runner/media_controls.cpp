@@ -1,5 +1,6 @@
 #include "media_controls.h"
 
+#include <coroutine>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <winrt/Windows.Foundation.h>
