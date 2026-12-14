@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:desktop_music_player/core/l10n/tr.dart';
+import 'windows_media_controls.dart';
+
 class PlayerInitializer with WidgetsBindingObserver {
   static final PlayerInitializer _instance = PlayerInitializer._internal();
   factory PlayerInitializer() => _instance;
@@ -119,6 +121,7 @@ class PlayerInitializer with WidgetsBindingObserver {
         notificationColor: Color(0xFF6366F1),
       ),
     );
+    WindowsMediaControls.attach(aniplixMusicPlayer!);
     EightDAudioService.instance.attachPlayer(aniplixMusicPlayer!);
     log("AudioService initialized + Tracker attached", name: "PlayerInitializer");
 

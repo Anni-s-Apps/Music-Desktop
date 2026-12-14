@@ -1,14 +1,16 @@
-name: Release (Windows)
+name: Windows checks, installer and release
 
 # Create a release by pushing a version tag, e.g.:
 #   git tag v1.0.0 && git push origin v1.0.0
 # Or run it manually from the Actions tab (workflow_dispatch).
 #
-# The installer version comes from pubspec.yaml unless overridden
-# with the manual `version` input.
+# Tags set the release version. Branch builds use the manual input or pubspec.
 
 on:
+  pull_request:
+    branches: [main]
   push:
+    branches: [main]
     tags:
       - "v*.*.*"
   workflow_dispatch:
@@ -19,11 +21,17 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  release-windows:
-    name: Build & publish Windows release
+  build:
+    name: Analyze, test and package Windows
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: windows-latest
     timeout-minutes: 60
 
@@ -51,23 +59,33 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build Windows (release)
-        run: flutter build windows --release
+      - name: Analyze
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+
+      - name: Test
+        run: flutter test
 
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          $version = "${{ inputs.version }}"
-          if (-not $version -and $env:GITHUB_REF_NAME -like "v*") {
-            $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          $version = $env:REQUESTED_VERSION
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a vX.Y.Z tag' }
+            $version = $env:GITHUB_REF_NAME.Substring(1)
           }
           if (-not $version) {
             $line = Select-String -Path pubspec.yaml -Pattern "^version:\s*([^+]+)"
             $version = $line.Matches[0].Groups[1].Value.Trim()
           }
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected X.Y.Z' }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Installer version: $version"
+
+      - name: Build Windows (release)
+        run: flutter build windows --release --build-name=${{ steps.version.outputs.version }}
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -78,6 +96,8 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe" }
           & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" "/DOutputBaseFilename=AnRit_Music_Setup_v${{ steps.version.outputs.version }}" setup.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+          Get-Item "installer_output/AnRit_Music_Setup_v${{ steps.version.outputs.version }}.exe" -ErrorAction Stop
 
       - name: Zip portable build
         shell: pwsh
@@ -92,11 +112,21 @@ jobs:
             AnRit_Music_Portable_v${{ steps.version.outputs.version }}.zip
           if-no-files-found: error
 
+  publish:
+    needs: build
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AnRit-Music-Release-v${{ needs.build.outputs.version }}
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            installer_output/AnRit_Music_Setup_v${{ steps.version.outputs.version }}.exe
-            AnRit_Music_Portable_v${{ steps.version.outputs.version }}.zip
+            installer_output/AnRit_Music_Setup_v${{ needs.build.outputs.version }}.exe
+            AnRit_Music_Portable_v${{ needs.build.outputs.version }}.zip

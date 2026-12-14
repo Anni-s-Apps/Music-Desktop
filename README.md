@@ -65,7 +65,18 @@ Installer (requires [Inno Setup](https://jrsoftware.org/isinfo.php)):
 ```
 
 Releases are also built automatically by GitHub Actions — see
-`.github/workflows/release.yml` (runs on tags like `v1.0.0`).
+`.github/workflows/release.yml`. Pull requests to main, pushes to main and
+manual branch runs analyze, test and upload the setup EXE and portable ZIP
+as workflow artifacts. A version tag such as `v1.0.0` also publishes those
+two files on GitHub Releases. The tag takes precedence over the manual version.
+
+### Windows media controls
+
+Rebuild the Windows runner when updating the native media bridge. During
+playback, check the title, artist and cover in Windows or PixelPerch. Try
+pause, resume, previous, next and seeking on a track with a known duration.
+Stopping playback should clear the session. Playback works independently
+of PixelPerch.
 
 ### Notes for contributors
 

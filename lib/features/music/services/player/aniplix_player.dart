@@ -905,7 +905,7 @@ class AniplixMusicPlayer extends BaseAudioHandler
   @override
   Future<void> seek(Duration position) async {
     mlog('seek($position) playing=${audioPlayer.playing} state=${audioPlayer.processingState} from=${StackTrace.current.toString().split('\n').skip(1).take(3).map((l) => l.trim()).join(' <- ')}');
-    audioPlayer.seek(position);
+    await audioPlayer.seek(position);
   }
 
   Future<void> seekNSecForward(Duration n) async {
