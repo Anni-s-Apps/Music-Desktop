@@ -182,7 +182,9 @@ class VideoDownloadService {
       final manifest = await ytExplode.videos.streams.getManifest(
         cleanId,
         requireWatchPage: false,
+        includeHls: false,
         ytClients: [
+          YoutubeApiClient.visionOs,
           YoutubeApiClient.androidSdkless,
           YoutubeApiClient.android,
           YoutubeApiClient.ios,

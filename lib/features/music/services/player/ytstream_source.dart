@@ -90,6 +90,7 @@ final Map<String, Future<VideoStreamResult?>> _inFlightVideo = {};
 // In-memory caches with timestamp expiry
 final Map<String, StreamCacheEntry<StreamInfo>> _audioMemoryCache = {};
 final Map<String, StreamCacheEntry<VideoStreamResult>> _videoMemoryCache = {};
+String? _cachedVisitorData;
 
 int _extractExpireEpoch(String url) {
   try {
@@ -132,7 +133,14 @@ Future<StreamInfo> getDeduplicatedStreamInfo(String videoId, String quality) asy
     final vidId = videoId;
     final qlty = quality;
     final token = RootIsolateToken.instance;
-    final audioStream = await Isolate.run(() => getStreamInfoBG(vidId, token, qlty));
+    final seedVisitorData = _cachedVisitorData;
+    final result = await Isolate.run(
+        () => _getStreamInfoBGWithVisitor(vidId, token, qlty, seedVisitorData));
+    final audioStream = result.$1;
+    if (result.$2 != null && result.$2!.isNotEmpty) {
+      _cachedVisitorData = result.$2;
+      YoutubeExplode.sharedVisitorData = result.$2;
+    }
     final exp = _extractExpireEpoch(audioStream.url.toString());
     _audioMemoryCache[cacheKey] = StreamCacheEntry(audioStream, exp);
     completer.complete(audioStream);
@@ -208,6 +216,18 @@ Future<void> prefetchYouTubeStream(String videoId, {String quality = 'high'}) as
   } catch (_) {}
 }
 
+Future<(StreamInfo, String?)> _getStreamInfoBGWithVisitor(
+    String videoId,
+    RootIsolateToken? token,
+    String quality,
+    String? seedVisitorData) async {
+  if (seedVisitorData != null && seedVisitorData.isNotEmpty) {
+    YoutubeExplode.sharedVisitorData = seedVisitorData;
+  }
+  final stream = await getStreamInfoBG(videoId, token, quality);
+  return (stream, YoutubeExplode.sharedVisitorData);
+}
+
 Future<StreamInfo> getStreamInfoBG(
     String videoId, RootIsolateToken? token, String quality) async {
   BackgroundIsolateBinaryMessenger.ensureInitialized(token!);
@@ -229,56 +249,73 @@ Future<StreamInfo> getStreamInfoBG(
       }
     }
 
-    // Attempt 1: AndroidSdkless & Android client (Primary - fast, ratebypass=yes, no 403)
+    // sortByBitrate() returns streams ordered highest-bitrate first.
+    AudioOnlyStreamInfo? pickAudio(List<AudioOnlyStreamInfo> sorted) {
+      if (sorted.isEmpty) return null;
+      return quality == 'high' ? sorted.firstOrNull : sorted.lastOrNull;
+    }
+
+    // Attempt 1: visionOS client (Primary - unrestricted full-song streams without JS solver)
     try {
       final manifest = await ytExplode.videos.streams.getManifest(
         videoId,
         requireWatchPage: false,
+        includeHls: false,
+        validateStreams: false,
+        ytClients: [YoutubeApiClient.visionOs],
+      ).timeout(const Duration(seconds: 15));
+
+      final audioStream = pickAudio(manifest.audioOnly.sortByBitrate());
+      if (audioStream != null) return audioStream;
+      if (manifest.muxed.isNotEmpty) {
+        return manifest.muxed.first;
+      }
+    } catch (e) {
+      dev.log("⚠️ [AudioStreamBG] visionOS client attempt failed: $e", name: "AudioStream");
+      checkFatalFailure(e);
+    }
+
+    // Attempt 2: AndroidSdkless & Android client fallback (fast, covers kids/restricted cases)
+    try {
+      final manifest = await ytExplode.videos.streams.getManifest(
+        videoId,
+        requireWatchPage: false,
+        includeHls: false,
+        validateStreams: false,
         ytClients: [YoutubeApiClient.androidSdkless, YoutubeApiClient.android],
       ).timeout(const Duration(seconds: 6));
 
       final supportedAudio = manifest.audioOnly.sortByBitrate();
       // Prefer audio streams that have ratebypass=yes to prevent 403 errors on ranges
       final ratebypassedAudio = supportedAudio.where((s) => s.url.toString().contains('ratebypass=yes')).toList();
-      if (ratebypassedAudio.isNotEmpty) {
-        final audioStream = quality == 'high'
-            ? ratebypassedAudio.lastOrNull
-            : ratebypassedAudio.firstOrNull;
-        if (audioStream != null) return audioStream;
-      }
+      final ratebypassedPick = pickAudio(ratebypassedAudio);
+      if (ratebypassedPick != null) return ratebypassedPick;
 
       // If pure audio streams lack ratebypass, prefer format 18 (manifest.muxed)
-      // which has ratebypass=yes and contains AAC stereo audio playable by ExoPlayer natively
+      // which has ratebypass=yes and contains AAC stereo audio playable natively
       if (manifest.muxed.isNotEmpty) {
         return manifest.muxed.first;
       }
 
-      if (supportedAudio.isNotEmpty) {
-        final audioStream = quality == 'high'
-            ? supportedAudio.lastOrNull
-            : supportedAudio.firstOrNull;
-        if (audioStream != null) return audioStream;
-      }
+      final audioStream = pickAudio(supportedAudio);
+      if (audioStream != null) return audioStream;
     } catch (e) {
       dev.log("⚠️ [AudioStreamBG] Android client attempt failed: $e", name: "AudioStream");
       checkFatalFailure(e);
     }
 
-    // Attempt 2: AndroidVR & AndroidMusic client fallback
+    // Attempt 3: AndroidVR & AndroidMusic client fallback
     try {
       final manifest = await ytExplode.videos.streams.getManifest(
         videoId,
         requireWatchPage: false,
+        includeHls: false,
+        validateStreams: false,
         ytClients: [YoutubeApiClient.androidVr, YoutubeApiClient.androidMusic],
       ).timeout(const Duration(seconds: 6));
 
-      final supportedAudio = manifest.audioOnly.sortByBitrate();
-      if (supportedAudio.isNotEmpty) {
-        final audioStream = quality == 'high'
-            ? supportedAudio.lastOrNull
-            : supportedAudio.firstOrNull;
-        if (audioStream != null) return audioStream;
-      }
+      final audioStream = pickAudio(manifest.audioOnly.sortByBitrate());
+      if (audioStream != null) return audioStream;
       if (manifest.muxed.isNotEmpty) {
         return manifest.muxed.first;
       }
@@ -287,17 +324,16 @@ Future<StreamInfo> getStreamInfoBG(
       checkFatalFailure(e);
     }
 
-    // Attempt 3: iOS client fallback
+    // Attempt 4: iOS client fallback
     try {
       final manifest = await ytExplode.videos.streams.getManifest(
         videoId,
         requireWatchPage: false,
+        includeHls: false,
+        validateStreams: false,
         ytClients: [YoutubeApiClient.ios],
       ).timeout(const Duration(seconds: 6));
-      final supportedAudio = manifest.audioOnly.sortByBitrate();
-      final audioStream = quality == 'high'
-          ? supportedAudio.lastOrNull
-          : supportedAudio.firstOrNull;
+      final audioStream = pickAudio(manifest.audioOnly.sortByBitrate());
       if (audioStream != null) return audioStream;
       if (manifest.muxed.isNotEmpty) {
         return manifest.muxed.first;
@@ -307,17 +343,16 @@ Future<StreamInfo> getStreamInfoBG(
       checkFatalFailure(e);
     }
 
-    // Attempt 4: TV & MWeb client fallback
+    // Attempt 5: TV & MWeb client fallback
     try {
       final manifest = await ytExplode.videos.streams.getManifest(
         videoId,
         requireWatchPage: false,
+        includeHls: false,
+        validateStreams: false,
         ytClients: [YoutubeApiClient.tv, YoutubeApiClient.mweb],
       ).timeout(const Duration(seconds: 6));
-      final supportedAudio = manifest.audioOnly.sortByBitrate();
-      final audioStream = quality == 'high'
-          ? supportedAudio.lastOrNull
-          : supportedAudio.firstOrNull;
+      final audioStream = pickAudio(manifest.audioOnly.sortByBitrate());
       if (audioStream != null) return audioStream;
       if (manifest.muxed.isNotEmpty) {
         return manifest.muxed.first;
@@ -373,6 +408,7 @@ Future<VideoStreamResult?> getVideoStreamResult(String videoId, {String targetQu
   final ytExplode = YoutubeExplode();
   try {
     final clientConfigs = [
+      [YoutubeApiClient.visionOs],
       [YoutubeApiClient.androidSdkless, YoutubeApiClient.android],
       [YoutubeApiClient.tv],
       [YoutubeApiClient.androidSdkless],
@@ -388,9 +424,10 @@ Future<VideoStreamResult?> getVideoStreamResult(String videoId, {String targetQu
             .getManifest(
               cleanId,
               requireWatchPage: false,
+              includeHls: false,
               ytClients: clients,
             )
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 10));
         if (manifest.muxed.isNotEmpty || manifest.video.isNotEmpty) {
           successfulManifest = manifest;
           break;
@@ -547,7 +584,28 @@ Future<String?> getVideoStreamUrlBG(String videoId) async {
       }
     }
 
-    // Attempt 1: Android client (Primary - fast, ratebypass=yes, Format 18 video+audio).
+    // Attempt 1: visionOS client (Primary - unrestricted direct streams).
+    try {
+      final manifest = await ytExplode.videos.streams
+          .getManifest(
+            videoId,
+            requireWatchPage: false,
+            includeHls: false,
+            ytClients: [YoutubeApiClient.visionOs],
+          )
+          .timeout(const Duration(seconds: 10));
+      final videoStreams = manifest.muxed.isNotEmpty
+          ? manifest.muxed.sortByVideoQuality()
+          : manifest.video.sortByVideoQuality();
+      if (videoStreams.isNotEmpty) {
+        return videoStreams.last.url.toString();
+      }
+    } catch (e) {
+      dev.log("⚠️ [VideoStream] visionOS client failed: $e", name: "VideoStream");
+      checkFatalFailure(e);
+    }
+
+    // Attempt 2: Android client fallback (fast, ratebypass=yes, Format 18 video+audio).
     // Format 18 contains both video (360p H.264) and audio (AAC) with ratebypass=yes,
     // avoiding 403 Forbidden errors across all networks.
     try {
@@ -821,9 +879,10 @@ Future<String?> getPipedAudioUrl(String videoId) async {
 }
 
 
-/// Size of one upstream range request. Googlevideo cuts or throttles long open
-/// range reads (a whole song in one request), so the song is fetched in pieces.
-const int _ytChunkBytes = 2 * 1024 * 1024;
+/// Size of one upstream range request. Googlevideo cuts, throttles, or rejects
+/// large single range reads (>1 MB on some clients), so the song is fetched in
+/// 1 MB pieces.
+const int _ytChunkBytes = 1024 * 1024;
 
 /// One continuous byte stream for [start]..[endIncl] that is fetched in
 /// [_ytChunkBytes] pieces. If a piece fails (connection closed, timeout, 403 on
@@ -918,7 +977,8 @@ class YouTubeAudioSource extends StreamAudioSource {
         final streamInfo = await getStreamInfo();
         start ??= 0;
         final totalSize = streamInfo.size.totalBytes;
-        final targetEnd = (end != null && end < totalSize) ? end : totalSize - 1;
+        final targetEnd =
+            (end != null && (end - 1) < totalSize) ? (end - 1) : totalSize - 1;
         final streamUrl = streamInfo.url.toString();
 
         final first = start;
@@ -931,6 +991,7 @@ class YouTubeAudioSource extends StreamAudioSource {
           ..headers['User-Agent'] = _ytAndroidUA;
         final firstResp = await _sharedYtHttp.send(firstReq).timeout(const Duration(seconds: 15));
         if (firstResp.statusCode != 200 && firstResp.statusCode != 206) {
+          await firstResp.stream.drain<void>();
           throw http.ClientException('HTTP ${firstResp.statusCode} on first piece');
         }
         final mime = streamInfo.codec.mimeType;
@@ -981,26 +1042,54 @@ class YouTubeAudioSource extends StreamAudioSource {
           if (streamUrl.isNotEmpty) {
             start ??= 0;
             final beginOffset = start;
-            final totalEnd = end ??
-                (audio.size > beginOffset ? audio.size - 1 : beginOffset + 1048575);
-            final client = _sharedYtHttp;
-            final req = http.Request('GET', Uri.parse(streamUrl));
-            req.headers['Range'] = 'bytes=$beginOffset-$totalEnd';
-            req.headers['User-Agent'] =
-                'com.google.android.youtube/19.29.1 (Linux; U; Android 11) gzip';
-            final resp = await client.send(req);
+            final totalSize = audio.size;
+            final targetEnd = (end != null && (totalSize <= 0 || (end - 1) < totalSize))
+                ? (end - 1)
+                : (totalSize > beginOffset
+                    ? totalSize - 1
+                    : beginOffset + _ytChunkBytes - 1);
+            final firstChunkEnd =
+                (beginOffset + _ytChunkBytes - 1) < targetEnd
+                    ? beginOffset + _ytChunkBytes - 1
+                    : targetEnd;
+
+            final req = http.Request('GET', Uri.parse(streamUrl))
+              ..headers['Range'] = 'bytes=$beginOffset-$firstChunkEnd'
+              ..headers['User-Agent'] = _ytAndroidUA;
+            final resp = await _sharedYtHttp.send(req).timeout(const Duration(seconds: 15));
             if (resp.statusCode == 200 || resp.statusCode == 206) {
-              final contentLen = resp.contentLength ?? (totalEnd - beginOffset + 1);
-              return StreamAudioResponse(
-                sourceLength: audio.size > 0 ? audio.size : contentLen,
-                contentLength: contentLen,
-                offset: beginOffset,
-                stream: resp.stream.handleError((error, stackTrace) {
-                  dev.log("⚠️ [AudioStream] Tier 2 buffer stream error: $error", name: "AudioStream", error: error, stackTrace: stackTrace);
-                  mlog('[$videoId] tier2 stream error: $error', level: 'ERROR');
-                }),
-                contentType: audio.audioCodec == YtAudioCodec.mp4a ? 'audio/mp4' : 'audio/webm',
+              final resolvedMime =
+                  audio.audioCodec == YtAudioCodec.mp4a ? 'audio/mp4' : 'audio/webm';
+              final sourceLen = totalSize > 0
+                  ? totalSize
+                  : (resp.contentLength ?? (targetEnd - beginOffset + 1));
+              final rawStream = _resilientRangeStream(
+                tag: '$videoId-t2',
+                start: beginOffset,
+                endIncl: targetEnd,
+                firstResponse: resp,
+                urlFor: (refresh) async {
+                  if (!refresh) return streamUrl;
+                  final fresh = await YtStreams.fetch(videoId);
+                  if (fresh != null && fresh.playable && fresh.audioFormats.isNotEmpty) {
+                    final freshAudio = quality == 'high'
+                        ? fresh.highestQualityAudio
+                        : fresh.lowQualityAudio;
+                    if (freshAudio.url.isNotEmpty) return freshAudio.url;
+                  }
+                  return streamUrl;
+                },
               );
+              return StreamAudioResponse(
+                sourceLength: sourceLen,
+                contentLength: targetEnd - beginOffset + 1,
+                offset: beginOffset,
+                stream: rawStream,
+                contentType: resolvedMime,
+              );
+            } else {
+              await resp.stream.drain<void>();
+              mlog('[$videoId] tier2 HTTP ${resp.statusCode}, trying tier3', level: 'WARN');
             }
           }
         }

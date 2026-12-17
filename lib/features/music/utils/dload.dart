@@ -524,11 +524,13 @@ class DownloadEngine {
           manifest = await yt.videos.streams.getManifest(
             cleanId,
             requireWatchPage: false,
+            includeHls: false,
             ytClients: [
+              YoutubeApiClient.visionOs,
               YoutubeApiClient.androidSdkless,
               YoutubeApiClient.android,
             ],
-          ).timeout(const Duration(seconds: 10));
+          ).timeout(const Duration(seconds: 12));
         } catch (e) {
           debugPrint("⚠️ [DownloadEngine] Android client fallback failed ($e), trying iOS / AndroidVr...");
           try {

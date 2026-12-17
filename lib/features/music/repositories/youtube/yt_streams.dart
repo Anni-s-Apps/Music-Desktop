@@ -11,6 +11,22 @@ final Map<String, String> headers = {
   'origin': 'https://www.youtube.com/',
 };
 
+final VISIONOS_CONTEXT = {
+  'client': {
+    'clientName': 'VISIONOS',
+    'clientVersion': '1.02',
+    'deviceMake': 'Apple',
+    'deviceModel': 'RealityDevice17,1',
+    'userAgent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+    'osName': 'visionOS',
+    'osVersion': '26.5.23O471',
+    'hl': 'en',
+    'timeZone': 'UTC',
+    'utcOffsetMinutes': 0,
+  },
+};
+
 final ANDROID_VR_CONTEXT = {
   'client': {
     'clientName': 'ANDROID_VR',
@@ -82,17 +98,39 @@ const kPartAndroid = "AIzaSyAOghZGza2MQSZkY_zfZ370N-PUdXEo8AI";
 const kPartWeb = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 const allKeys = [kPartAndroid, kPartIOS, kPartWeb];
 
-const int maxInnerTubeOptions = 5;
+const int maxInnerTubeOptions = 6;
 
 // YouTube now rejects InnerTube `player` requests that lack a guest session
 // token (playabilityStatus: LOGIN_REQUIRED, "Sign in to confirm you're not a
-// bot"). A `visitorData` token bootstrapped from the `visitor_id` endpoint
-// restores playback for most videos without any login. It is bound to a
-// session and reused across all client options.
+// bot"). A `visitorData` token bootstrapped from sw.js_data or visitor_id
+// restores playback without login. It is bound to a session and reused across
+// all client options.
 String? _visitorData;
 
 Future<String?> getVisitorData() async {
   if (_visitorData != null) return _visitorData;
+  try {
+    final ua = VISIONOS_CONTEXT['client']!['userAgent'] as String;
+    final swResp = await http
+        .get(
+          Uri.parse('https://www.youtube.com/sw.js_data'),
+          headers: {'User-Agent': ua, 'Content-Type': 'application/json'},
+        )
+        .timeout(const Duration(seconds: 6));
+    if (swResp.statusCode == 200) {
+      var body = swResp.body;
+      if (body.startsWith(")]}'")) {
+        body = body.substring(4);
+      }
+      final data = jsonDecode(body) as List<dynamic>;
+      final vd = data[0][2][0][0][13] as String?;
+      if (vd != null && vd.isNotEmpty) {
+        _visitorData = vd;
+        return vd;
+      }
+    }
+  } catch (_) {}
+
   try {
     final response = await http
         .post(
@@ -110,8 +148,6 @@ Future<String?> getVisitorData() async {
           (jsonDecode(response.body)["responseContext"] as Map?)?["visitorData"]
               as String?;
       if (visitorData != null && visitorData.isNotEmpty) {
-        _visitorData = visitorData;
-        // debugPrint('⚡ [YtStreams] Bootstrapped visitorData session token');
         return visitorData;
       }
     }
@@ -121,22 +157,26 @@ Future<String?> getVisitorData() async {
   return null;
 }
 
-String getUrl(int option) =>
-    "https://www.youtube.com/youtubei/v1/player?key=${allKeys[option % allKeys.length]}&prettyPrint=false";
+String getUrl(int option) => option == 0
+    ? "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+    : "https://www.youtube.com/youtubei/v1/player?key=${allKeys[option % allKeys.length]}&prettyPrint=false";
 
 Map<String, dynamic> getBody(int option, {String? visitorData}) {
   Map<String, dynamic> context;
   switch (option) {
     case 0:
-      context = IOS_CONTEXT;
+      context = VISIONOS_CONTEXT;
       break;
     case 1:
-      context = ANDROID_VR_CONTEXT;
+      context = IOS_CONTEXT;
       break;
     case 2:
-      context = ANDROID_MUSIC_CONTEXT;
+      context = ANDROID_VR_CONTEXT;
       break;
     case 3:
+      context = ANDROID_MUSIC_CONTEXT;
+      break;
+    case 4:
       context = TVHTML5_CONTEXT;
       break;
     default:
@@ -171,10 +211,18 @@ class YtStreams {
       'contentPlaybackContext': {'html5Preference': 'HTML5_PREF_WANTS'},
     };
 
+    final reqHeaders = <String, String>{
+      ...headers,
+      if (body['context']?['client']?['userAgent'] is String)
+        'user-agent': body['context']['client']['userAgent'] as String,
+      if (visitorData != null && visitorData.isNotEmpty)
+        'x-goog-visitor-id': visitorData,
+    };
+
     // debugPrint('⚡ [YtStreams] Calling InnerTube option $option for $videoId');
     try {
       final response = await http
-          .post(Uri.parse(url), headers: headers, body: jsonEncode(body))
+          .post(Uri.parse(url), headers: reqHeaders, body: jsonEncode(body))
           .timeout(const Duration(seconds: 6));
 
       // debugPrint('⚡ [YtStreams] Response status: ${response.statusCode}');
