@@ -1,5 +1,6 @@
 import 'dart:collection';
 
+import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 
 import '../../exceptions/exceptions.dart';
@@ -60,12 +61,15 @@ class StreamClient {
           'Use the ytClient parameter instead passing the proper [YoutubeApiClient]s')
       bool fullManifest = false,
       List<YoutubeApiClient>? ytClients,
-      bool requireWatchPage = true}) async {
+      bool requireWatchPage = true,
+      bool includeHls = true,
+      bool validateStreams = true}) async {
     assert(ytClients == null || ytClients.isNotEmpty,
         'ytClients cannot be an empty list');
 
     videoId = VideoId.fromString(videoId);
-    final clients = ytClients ?? [YoutubeApiClient.androidSdkless];
+    final clients =
+        ytClients ?? [YoutubeApiClient.visionOs, YoutubeApiClient.androidSdkless];
 
     if (_jsChallengeSolver != null && ytClients == null) {
       clients.add(YoutubeApiClient.safari);
@@ -98,6 +102,7 @@ class StreamClient {
             videoId,
             ytClient: client,
             requireWatchPage: requireWatchPage,
+            includeHls: includeHls,
           ).toList();
           if (streams.isEmpty) {
             throw VideoUnavailableException(
@@ -105,11 +110,25 @@ class StreamClient {
             );
           }
 
-          final response = await _httpClient.head(streams.first.url);
-          if (response.statusCode == 403) {
-            throw YoutubeExplodeException(
-              'Video $videoId returned 403 (stream: ${streams.first.tag})',
+          if (validateStreams) {
+            final probeStream = streams.firstWhere(
+              (s) => s is AudioStreamInfo,
+              orElse: () => streams.first,
             );
+            final response = await _httpClient.head(probeStream.url);
+            if (response.statusCode == 403) {
+              // googlevideo rejects HEAD with 403 on some clients even when
+              // ranged GET succeeds; verify with a 1-byte ranged GET first.
+              final probeReq = http.Request('GET', probeStream.url)
+                ..headers['Range'] = 'bytes=0-0';
+              final probeResp = await _httpClient.send(probeReq);
+              await probeResp.stream.drain<void>();
+              if (probeResp.statusCode != 200 && probeResp.statusCode != 206) {
+                throw YoutubeExplodeException(
+                  'Video $videoId returned ${probeResp.statusCode} (stream: ${probeStream.tag})',
+                );
+              }
+            }
           }
           uniqueStreams.addAll(streams);
         });
@@ -124,7 +143,10 @@ class StreamClient {
 
     // If the user has not provided any client retry with the tv which work also in some restricted videos.
     if (uniqueStreams.isEmpty && ytClients == null) {
-      return getManifest(videoId, ytClients: [YoutubeApiClient.tv]);
+      return getManifest(videoId,
+          ytClients: [YoutubeApiClient.tv],
+          includeHls: includeHls,
+          validateStreams: validateStreams);
     }
     if (uniqueStreams.isEmpty) {
       if (lastException is Error && lastException.stackTrace != null) {
@@ -173,16 +195,17 @@ class StreamClient {
 
   Stream<StreamInfo> _getStreams(VideoId videoId,
       {required YoutubeApiClient ytClient,
-      bool requireWatchPage = true}) async* {
+      bool requireWatchPage = true,
+      bool includeHls = true}) async* {
     // Use await for instead of yield* to catch exceptions
-    await for (final stream
-        in _getStream(videoId, ytClient, requireWatchPage: requireWatchPage)) {
+    await for (final stream in _getStream(videoId, ytClient,
+        requireWatchPage: requireWatchPage, includeHls: includeHls)) {
       yield stream;
     }
   }
 
   Stream<StreamInfo> _getStream(VideoId videoId, YoutubeApiClient ytClient,
-      {bool requireWatchPage = true}) async* {
+      {bool requireWatchPage = true, bool includeHls = true}) async* {
     WatchPage? watchPage;
     if (requireWatchPage) {
       watchPage = await WatchPage.get(_httpClient, videoId.value);
@@ -216,7 +239,7 @@ class StreamClient {
       yield* _parseStreamInfo(dashManifest.streams,
           watchPage: watchPage, videoId: videoId);
     }
-    if (!playerResponse.hlsManifestUrl.isNullOrWhiteSpace) {
+    if (includeHls && !playerResponse.hlsManifestUrl.isNullOrWhiteSpace) {
       final hlsManifest =
           await _controller.getHlsManifest(playerResponse.hlsManifestUrl!);
       yield* _parseStreamInfo(hlsManifest.streams,

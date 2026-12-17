@@ -4,9 +4,14 @@ import 'reverse_engineering/challenges/js_challenge.dart';
 import 'reverse_engineering/youtube_http_client.dart';
 import 'search/search_client.dart';
 import 'videos/video_client.dart';
+import 'videos/video_controller.dart';
 
 /// Library entry point.
 class YoutubeExplode {
+  /// Cached YouTube guest visitorData token for reusing across isolates.
+  static String? get sharedVisitorData => VideoController.sharedVisitorData;
+  static set sharedVisitorData(String? value) =>
+      VideoController.sharedVisitorData = value;
   final YoutubeHttpClient _httpClient;
 
   /// Queries related to YouTube videos.

@@ -22,21 +22,40 @@ class YoutubeApiClient {
     'context': {
       'client': {
         'clientName': 'IOS',
-        'clientVersion': '20.10.4',
+        'clientVersion': '21.26.4',
         'deviceMake': 'Apple',
         'deviceModel': 'iPhone16,2',
         'userAgent':
-            'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+            'com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
         'hl': 'en',
         "platform": "MOBILE",
         'osName': 'IOS',
-        'osVersion': '18.1.0.22B83',
+        'osVersion': '18.3.2.22D82',
         'timeZone': 'UTC',
         'gl': 'US',
         'utcOffsetMinutes': 0
       }
     },
   }, 'https://www.youtube.com/youtubei/v1/player?key=AIzaSyB-63vPrdThhKuerbB2N_l7Kwwcxj6yUAc&prettyPrint=false');
+
+  /// visionOS client returns direct unrestricted audio/video URLs without JS challenge solving.
+  static const visionOs = YoutubeApiClient({
+    'context': {
+      'client': {
+        'clientName': 'VISIONOS',
+        'clientVersion': '1.02',
+        'deviceMake': 'Apple',
+        'deviceModel': 'RealityDevice17,1',
+        'userAgent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+        'osName': 'visionOS',
+        'osVersion': '26.5.23O471',
+        'hl': 'en',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+    },
+  }, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false');
 
   /// This provides also muxed streams but seems less reliable than [ios].
   /// If you require an android client use [androidVr] instead.

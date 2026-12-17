@@ -35,9 +35,18 @@ class VideoController {
           }
         }
     };
-    if (body['context']!['client']['clientName'] == 'IOS') {
-      body['context']!['client']!['visitorData'] =
-          await _extractVisitorData(httpClient, client);
+    final clientName = payload['context']!['client']['clientName'];
+    String? extractedVisitorData;
+    if ((clientName == 'IOS' || clientName == 'VISIONOS') && ytCfg == null) {
+      extractedVisitorData = await _extractVisitorData(httpClient, client);
+      if (extractedVisitorData.isNotEmpty) {
+        final clonedContext = Map<String, dynamic>.from(body['context']! as Map);
+        final clonedClient =
+            Map<String, dynamic>.from(clonedContext['client'] as Map);
+        clonedClient['visitorData'] = extractedVisitorData;
+        clonedContext['client'] = clonedClient;
+        body['context'] = clonedContext;
+      }
     }
 
     final content = await httpClient.postString(
@@ -50,7 +59,9 @@ class VideoController {
             payload['context']!['client']!['clientVersion'],
         if (ytCfg != null)
           'X-Goog-Visitor-Id': ytCfg['INNERTUBE_CONTEXT']['client']
-              ['visitorData'],
+              ['visitorData']
+        else if (extractedVisitorData != null)
+          'X-Goog-Visitor-Id': extractedVisitorData,
         'Origin': 'https://www.youtube.com',
         'Sec-Fetch-Mode': 'navigate',
         'Content-Type': 'application/json',
@@ -61,12 +72,16 @@ class VideoController {
     return PlayerResponse.parse(content);
   }
 
+  static String? sharedVisitorData;
   String? _visitorData;
 
   Future<String> _extractVisitorData(
       YoutubeHttpClient http, YoutubeApiClient client) async {
-    if (_visitorData != null) {
+    if (_visitorData != null && _visitorData!.isNotEmpty) {
       return _visitorData!;
+    }
+    if (sharedVisitorData != null && sharedVisitorData!.isNotEmpty) {
+      return _visitorData = sharedVisitorData!;
     }
 
     var response =
@@ -79,9 +94,14 @@ class VideoController {
       response = response.substring(4);
     }
 
-    final data = json.decode(response) as List<dynamic>;
-    final value = data[0][2][0][0][13];
+    final trimmed = response.trimLeft();
+    if (!trimmed.startsWith('[')) {
+      return '';
+    }
 
+    final data = json.decode(trimmed) as List<dynamic>;
+    final value = data[0][2][0][0][13] as String;
+    sharedVisitorData = value;
     return _visitorData = value;
   }
 }
