@@ -502,71 +502,116 @@ class DownloadEngine {
 
     debugPrint("📥 [DownloadEngine] ⚡ Resolving YouTube audio stream for '$cleanId' (${task.song.title})...");
 
+    const ytAndroidUA = 'com.google.android.youtube/19.29.1 (Linux; U; Android 11) gzip';
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 30),
+        followRedirects: true,
+        headers: const {
+          'User-Agent': ytAndroidUA,
+          'Accept-Encoding': 'identity',
+        },
+        validateStatus: (status) => status != null && status < 400,
+      ),
+    );
+    final cancelToken = CancelToken();
+    task.cancelToken = cancelToken;
+
     String? streamUrl;
     int totalBytes = 0;
 
-    // 1. Instant check via getDeduplicatedStreamInfo (uses player's in-memory & Hive cache, 0ms if played!)
+    Future<bool> probeStreamUrl(String candidateUrl, String label) async {
+      try {
+        final probe = await dio.get<List<int>>(
+          candidateUrl,
+          cancelToken: cancelToken,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: const {
+              'User-Agent': ytAndroidUA,
+              'Range': 'bytes=0-16383',
+              'Accept-Encoding': 'identity',
+            },
+            receiveTimeout: const Duration(seconds: 8),
+            validateStatus: (s) => s == 200 || s == 206,
+          ),
+        );
+        if (probe.statusCode == 200 || probe.statusCode == 206) {
+          return true;
+        }
+      } catch (probeErr) {
+        if (probeErr is DioException && CancelToken.isCancel(probeErr)) {
+          rethrow;
+        }
+        debugPrint("⚠️ [DownloadEngine] Stream probe failed for $label: $probeErr");
+      }
+      return false;
+    }
+
+    // 1. Instant check via getDeduplicatedStreamInfo (uses player's in-memory cache, 0ms if played!)
+    //    Still probe bytes=0-16383 so an expired/403 cached URL falls back cleanly.
     try {
-      final streamInfo = await getDeduplicatedStreamInfo(cleanId, 'high');
-      streamUrl = streamInfo.url.toString();
-      totalBytes = streamInfo.size.totalBytes;
-      debugPrint("📥 [DownloadEngine] 🚀 Instant stream cache hit: $streamUrl");
+      final cachedInfo = await getDeduplicatedStreamInfo(cleanId, 'high');
+      final candidateUrl = cachedInfo.url.toString();
+      if (candidateUrl.isNotEmpty && await probeStreamUrl(candidateUrl, 'cache')) {
+        streamUrl = candidateUrl;
+        totalBytes = cachedInfo.size.totalBytes;
+        debugPrint("📥 [DownloadEngine] 🚀 Instant verified stream cache hit (${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB)");
+      }
     } catch (e) {
       debugPrint("⚠️ [DownloadEngine] getDeduplicatedStreamInfo cache miss ($e), trying multi-client manifest fallback...");
     }
 
-    // 2. Fallback to multi-client YoutubeExplode manifest if streamUrl is not resolved
+    // 2. Fallback via patched multi-client YoutubeExplode manifest with 16 KB 403 probe
+    //    so any blocked client URL is skipped immediately (matching AniPlix commit 88273661).
     if (streamUrl == null || streamUrl.isEmpty) {
       final yt = YoutubeExplode();
       try {
-        StreamManifest? manifest;
-        try {
-          manifest = await yt.videos.streams.getManifest(
-            cleanId,
-            requireWatchPage: false,
-            includeHls: false,
-            ytClients: [
-              YoutubeApiClient.visionOs,
-              YoutubeApiClient.androidSdkless,
-              YoutubeApiClient.android,
-            ],
-          ).timeout(const Duration(seconds: 12));
-        } catch (e) {
-          debugPrint("⚠️ [DownloadEngine] Android client fallback failed ($e), trying iOS / AndroidVr...");
+        final clientGroups = <List<YoutubeApiClient>?>[
+          [YoutubeApiClient.visionOs],
+          [YoutubeApiClient.androidSdkless, YoutubeApiClient.android],
+          [YoutubeApiClient.ios],
+          null, // final fallback: requireWatchPage: true
+        ];
+
+        for (final clients in clientGroups) {
+          final label = clients?.map((c) => c.toString()).join(',') ?? 'watchPage';
           try {
-            manifest = await yt.videos.streams.getManifest(
-              cleanId,
-              requireWatchPage: false,
-              ytClients: [
-                YoutubeApiClient.ios,
-                YoutubeApiClient.androidSdkless,
-              ],
-            ).timeout(const Duration(seconds: 10));
-          } catch (e2) {
-            debugPrint("⚠️ [DownloadEngine] Client fallback failed ($e2), trying watch page...");
-            manifest = await yt.videos.streams.getManifest(
-              cleanId,
-              requireWatchPage: true,
-            ).timeout(const Duration(seconds: 15));
+            final manifest = await yt.videos.streams
+                .getManifest(
+                  cleanId,
+                  requireWatchPage: clients == null,
+                  includeHls: false,
+                  ytClients: clients,
+                )
+                .timeout(const Duration(seconds: 12));
+
+            final mp4Audio = manifest.audioOnly
+                .where((stream) => stream.container == StreamContainer.mp4)
+                .toList();
+            StreamInfo? targetStream;
+            if (mp4Audio.isNotEmpty) {
+              mp4Audio.sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+              targetStream = mp4Audio.first;
+            } else if (manifest.audioOnly.isNotEmpty) {
+              targetStream = manifest.audioOnly.withHighestBitrate();
+            } else if (manifest.muxed.isNotEmpty) {
+              targetStream = manifest.muxed.first;
+            }
+
+            if (targetStream == null) continue;
+            final candidateUrl = targetStream.url.toString();
+
+            if (await probeStreamUrl(candidateUrl, label)) {
+              streamUrl = candidateUrl;
+              totalBytes = targetStream.size.totalBytes;
+              debugPrint("📥 [DownloadEngine] ✅ Verified stream URL ($label, ${(totalBytes / 1024 / 1024).toStringAsFixed(1)} MB)");
+              break;
+            }
+          } catch (e) {
+            debugPrint("⚠️ [DownloadEngine] Manifest failed for $label: $e");
           }
-        }
-
-        final mp4Audio = manifest.audioOnly
-            .where((stream) => stream.container == StreamContainer.mp4)
-            .toList();
-        StreamInfo? targetStream;
-        if (mp4Audio.isNotEmpty) {
-          mp4Audio.sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
-          targetStream = mp4Audio.first;
-        } else if (manifest.audioOnly.isNotEmpty) {
-          targetStream = manifest.audioOnly.withHighestBitrate();
-        } else if (manifest.muxed.isNotEmpty) {
-          targetStream = manifest.muxed.first;
-        }
-
-        if (targetStream != null) {
-          streamUrl = targetStream.url.toString();
-          totalBytes = targetStream.size.totalBytes;
         }
       } finally {
         yt.close();
@@ -574,10 +619,10 @@ class DownloadEngine {
     }
 
     if (streamUrl == null || streamUrl.isEmpty) {
-      throw Exception("Could not resolve stream URL for YouTube track $cleanId");
+      throw Exception("Could not resolve playable/downloadable stream URL for YouTube track $cleanId");
     }
 
-    // 3. Ultra-fast direct Dio download with Range-resuming support
+    // 3. Fast direct Dio download with Range-resuming & 2 MB chunked slices
     final targetFile = File(task.targetPath);
     final tempFile = File('${task.targetPath}.temp');
 
@@ -604,9 +649,118 @@ class DownloadEngine {
       return;
     }
 
-    final dio = Dio();
-    final cancelToken = CancelToken();
-    task.cancelToken = cancelToken;
+    int lastProgressMs = 0;
+    void emitProgress(int received, int total, {bool force = false}) {
+      if (total <= 0) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (!force && now - lastProgressMs < 90) return;
+      lastProgressMs = now;
+      onProgress(min(received / total, 1.0));
+    }
+
+    // Use fast chunked Range requests (2 MB slices) to bypass YouTube single-stream throttling.
+    if (totalBytes > 0) {
+      const chunkSize = 2 * 1024 * 1024;
+      final ranges = <(int, int)>[];
+      for (int start = existingBytes; start < totalBytes; start += chunkSize) {
+        final end = min(start + chunkSize - 1, totalBytes - 1);
+        ranges.add((start, end));
+      }
+
+      RandomAccessFile? raf = await tempFile.open(
+        mode: existingBytes > 0 ? FileMode.append : FileMode.write,
+      );
+      int receivedBytes = existingBytes;
+      emitProgress(receivedBytes, totalBytes, force: true);
+
+      try {
+        for (final (start, end) in ranges) {
+          if (task.isCancelled) {
+            cancelToken.cancel("Cancelled");
+            break;
+          }
+          if (task.isPaused) {
+            cancelToken.cancel("Paused");
+            break;
+          }
+
+          final resp = await dio.get<List<int>>(
+            streamUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              responseType: ResponseType.bytes,
+              headers: {
+                'Range': 'bytes=$start-$end',
+                'Accept-Encoding': 'identity',
+              },
+              receiveTimeout: const Duration(seconds: 30),
+            ),
+            onReceiveProgress: (count, _) {
+              emitProgress(receivedBytes + count, totalBytes);
+            },
+          );
+
+          final bytes = resp.data;
+          if (bytes == null || bytes.isEmpty) {
+            throw Exception('Empty chunk received for range $start-$end');
+          }
+          if (resp.statusCode == 200 && existingBytes > 0) {
+            // Server ignored Range and returned the full body: rewrite cleanly once.
+            await raf.setPosition(0);
+            await raf.truncate(0);
+            await raf.writeFrom(bytes);
+            receivedBytes = bytes.length;
+            emitProgress(receivedBytes, totalBytes, force: true);
+            break;
+          }
+          await raf.writeFrom(bytes);
+          receivedBytes += bytes.length;
+          emitProgress(receivedBytes, totalBytes, force: true);
+          if (resp.statusCode == 200 && receivedBytes >= totalBytes) {
+            break;
+          }
+        }
+        await raf.flush();
+      } on DioException catch (dioErr) {
+        if (dioErr.response?.statusCode == 416) {
+          debugPrint("⚠️ [DownloadEngine] HTTP 416 Range Not Satisfiable ($existingBytes bytes). Clearing corrupt/complete temp file.");
+          await raf.close();
+          raf = null;
+          if (await tempFile.exists()) await tempFile.delete();
+          task.lastProgress = 0.0;
+          rethrow;
+        }
+        if (CancelToken.isCancel(dioErr)) {
+          if (task.isCancelled) {
+            await raf.close();
+            raf = null;
+            if (await tempFile.exists()) await tempFile.delete();
+            throw const _CancelException();
+          }
+          if (task.isPaused) {
+            throw const _PauseException();
+          }
+        }
+        rethrow;
+      } finally {
+        if (raf != null) {
+          await raf.close();
+        }
+      }
+
+      if (task.isCancelled) {
+        if (await tempFile.exists()) await tempFile.delete();
+        throw const _CancelException();
+      }
+      if (task.isPaused) {
+        throw const _PauseException();
+      }
+
+      emitProgress(totalBytes, totalBytes, force: true);
+      await _moveFile(tempFile, targetFile);
+      debugPrint("📥 [DownloadEngine] ✅ YouTube audio downloaded fast (chunked) to: ${targetFile.path}");
+      return;
+    }
 
     IOSink? sink;
     try {
@@ -616,9 +770,7 @@ class DownloadEngine {
         options: Options(
           responseType: ResponseType.stream,
           headers: {
-            'User-Agent':
-                'com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip',
-            'Referer': 'https://www.youtube.com/',
+            'Accept-Encoding': 'identity',
             if (existingBytes > 0) 'Range': 'bytes=$existingBytes-',
           },
           receiveTimeout: const Duration(seconds: 60),
@@ -642,9 +794,7 @@ class DownloadEngine {
       );
       int receivedBytes = existingBytes;
 
-      if (effectiveTotal > 0) {
-        onProgress(min(receivedBytes / effectiveTotal, 1.0));
-      }
+      emitProgress(receivedBytes, effectiveTotal, force: true);
 
       await for (final chunk in response.data!.stream) {
         if (task.isCancelled) {
@@ -657,9 +807,7 @@ class DownloadEngine {
         }
         sink.add(chunk);
         receivedBytes += chunk.length;
-        if (effectiveTotal > 0) {
-          onProgress(min(receivedBytes / effectiveTotal, 1.0));
-        }
+        emitProgress(receivedBytes, effectiveTotal);
       }
 
       await sink.flush();
