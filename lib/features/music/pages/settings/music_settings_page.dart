@@ -2,7 +2,9 @@ import 'package:desktop_music_player/core/transitions/app_transitions.dart';
 import 'package:desktop_music_player/features/desktop/desktop_window_controller.dart';
 import 'package:desktop_music_player/features/desktop/pages/desktop_controls_settings_page.dart';
 import 'package:desktop_music_player/features/desktop/services/desktop_subwindow_hub.dart';
+import 'package:desktop_music_player/features/desktop/services/desktop_update_service.dart';
 import 'package:desktop_music_player/features/desktop/services/discord_rpc_service.dart';
+import 'package:desktop_music_player/features/desktop/widgets/desktop_update_dialog.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:desktop_music_player/features/music/services/music_pip_service.dart';
@@ -961,6 +963,58 @@ class _MusicSettingsPageState extends State<MusicSettingsPage> {
                   ],
                 ),
               ),
+      ],
+    ),
+    _MusicSettingsGroup(
+      id: 'updates',
+      title: 'Updates',
+      icon: AppIcons.download,
+      summary: 'Check for new releases and install inside the app',
+      items: [
+        (context) => ListenableBuilder(
+              listenable: DesktopUpdateService.instance,
+              builder: (context, _) {
+                final svc = DesktopUpdateService.instance;
+                String subtitle = 'Current version: v$kAppVersion';
+                if (svc.status == UpdateCheckStatus.checking) {
+                  subtitle = 'Checking GitHub Releases…';
+                } else if (svc.hasUpdate) {
+                  subtitle =
+                      'v${svc.availableUpdate!.version} available — tap to update';
+                } else if (svc.status == UpdateCheckStatus.upToDate) {
+                  subtitle = 'Up to date (v$kAppVersion)';
+                } else if (svc.status == UpdateCheckStatus.error) {
+                  subtitle = 'Could not check updates — tap to retry';
+                }
+                return _buildTapTile(
+                  context,
+                  icon: svc.hasUpdate ? AppIcons.download : AppIcons.refresh,
+                  title: svc.hasUpdate
+                      ? 'Update Available (v${svc.availableUpdate!.version})'
+                      : 'Check for Updates',
+                  subtitle: subtitle,
+                  onTap: () async {
+                    final info = await svc.checkForUpdates();
+                    if (!context.mounted) return;
+                    if (info != null) {
+                      await DesktopUpdateDialog.show(context, info);
+                    } else if (svc.status == UpdateCheckStatus.upToDate) {
+                      UnifiedNotification.show(
+                        context,
+                        message: 'You are already on the latest version (v$kAppVersion).',
+                        duration: const Duration(seconds: 3),
+                      );
+                    } else if (svc.status == UpdateCheckStatus.error) {
+                      UnifiedNotification.show(
+                        context,
+                        message: 'Could not check for updates. Check your internet connection.',
+                        duration: const Duration(seconds: 3),
+                      );
+                    }
+                  },
+                );
+              },
+            ),
       ],
     ),
   ];

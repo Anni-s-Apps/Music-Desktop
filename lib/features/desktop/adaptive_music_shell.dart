@@ -5,8 +5,10 @@ import 'package:desktop_music_player/core/theme/app_icons.dart';
 import 'package:desktop_music_player/core/theme/app_theme_utils.dart';
 import 'package:desktop_music_player/features/desktop/desktop_window_controller.dart';
 import 'package:desktop_music_player/features/desktop/services/desktop_subwindow_hub.dart';
+import 'package:desktop_music_player/features/desktop/services/desktop_update_service.dart';
 import 'package:desktop_music_player/features/desktop/widgets/desktop_sidebar.dart';
 import 'package:desktop_music_player/features/desktop/widgets/desktop_title_bar.dart';
+import 'package:desktop_music_player/features/desktop/widgets/desktop_update_dialog.dart';
 import 'package:desktop_music_player/features/music/pages/explore/explore_screen.dart';
 import 'package:desktop_music_player/features/music/pages/explore/simpmusic_home_page.dart';
 import 'package:desktop_music_player/features/music_reels/music_reels_screen.dart';
@@ -90,6 +92,16 @@ class _AdaptiveMusicShellState extends State<AdaptiveMusicShell> {
     AdaptiveMusicShell.activeContentNavKey = _contentNavKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       DesktopTitleBar.setPageTitle(_tabTitle(_tabNotifier.value));
+      Future<void>.delayed(const Duration(seconds: 4), () async {
+        if (!mounted) return;
+        final info = await DesktopUpdateService.instance.checkForUpdates(
+          respectSkipped: true,
+          startupOnly: true,
+        );
+        if (info != null && mounted) {
+          await DesktopUpdateDialog.show(context, info);
+        }
+      });
     });
   }
 
