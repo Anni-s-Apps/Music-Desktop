@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:desktop_music_player/core/notifications/unified_notification.dart';
 import 'package:desktop_music_player/core/providers/app_ui_settings_provider.dart';
 import 'package:desktop_music_player/core/theme/app_theme.dart';
+import 'package:desktop_music_player/core/utils/safe_shared_preferences.dart';
 import 'package:desktop_music_player/features/desktop/adaptive_music_shell.dart';
 import 'package:desktop_music_player/features/desktop/desktop_window_controller.dart';
 import 'package:desktop_music_player/features/desktop/pages/canvas_window_app.dart';
@@ -77,6 +78,7 @@ Future<void> main(List<String> args) async {
   }
 
   JustAudioMediaKit.ensureInitialized();
+  await repairCorruptSharedPreferences();
   final initialSize = await DesktopWindowController.instance.initWindow();
   final alreadyVisible = await windowManager.isVisible();
   if (alreadyVisible) {

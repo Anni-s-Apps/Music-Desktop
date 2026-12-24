@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:screen_retriever/screen_retriever.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
+
+import 'package:desktop_music_player/core/utils/safe_shared_preferences.dart';
 
 enum DesktopNavMode { navbar, sidebar }
 
@@ -28,16 +29,21 @@ class DesktopWindowController extends ChangeNotifier {
 
   Future<Size> initWindow() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final savedMode = prefs.getString(_prefNavMode);
-      if (savedMode == DesktopNavMode.sidebar.name || savedMode == 'tablet') {
-        _mode = DesktopNavMode.sidebar;
+      await repairCorruptSharedPreferences();
+      final prefs = await getSafeSharedPreferences();
+      if (prefs != null) {
+        final savedMode = prefs.getString(_prefNavMode);
+        if (savedMode == DesktopNavMode.sidebar.name || savedMode == 'tablet') {
+          _mode = DesktopNavMode.sidebar;
+        }
+        final savedTheme = prefs.getString(_prefThemeMode);
+        if (savedTheme == 'light') {
+          _themeMode = ThemeMode.light;
+        }
       }
-      final savedTheme = prefs.getString(_prefThemeMode);
-      if (savedTheme == 'light') {
-        _themeMode = ThemeMode.light;
-      }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[WindowSizer] Failed to read saved preferences: $e');
+    }
 
     try {
       final display = await screenRetriever.getPrimaryDisplay();
@@ -75,9 +81,11 @@ class DesktopWindowController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefNavMode, next.name);
-    } catch (_) {}
+      final prefs = await getSafeSharedPreferences();
+      await prefs?.setString(_prefNavMode, next.name);
+    } catch (e) {
+      debugPrint('[WindowSizer] Failed to save nav mode: $e');
+    }
 
     await windowManager.setMinimumSize(_currentWindowSize);
     await windowManager.setMaximumSize(_currentWindowSize);
@@ -92,9 +100,14 @@ class DesktopWindowController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefThemeMode, next == ThemeMode.light ? 'light' : 'dark');
-    } catch (_) {}
+      final prefs = await getSafeSharedPreferences();
+      await prefs?.setString(
+        _prefThemeMode,
+        next == ThemeMode.light ? 'light' : 'dark',
+      );
+    } catch (e) {
+      debugPrint('[WindowSizer] Failed to save theme mode: $e');
+    }
   }
 
   void _logDimensions(String reason) {
