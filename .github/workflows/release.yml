@@ -1,11 +1,9 @@
 name: Windows checks, installer and release
 
-# Main publishes each app update. A version tag can also request an explicit release.
-# Manual branch runs and pull requests only produce downloadable build artifacts.
+# Only the repo owner (Ankesh-Kumawat) can trigger builds and releases.
+# External contributors / PRs cannot run this workflow.
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
     paths-ignore:
@@ -25,11 +23,12 @@ permissions:
 
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: Analyze, test and package Windows
+    if: github.actor == 'Ankesh-Kumawat'
     outputs:
       version: ${{ steps.version.outputs.version }}
     runs-on: windows-latest
@@ -109,7 +108,7 @@ jobs:
           Write-Host "Installer version: $version"
 
       - name: Build Windows (release)
-        run: flutter build windows --release --build-name=${{ steps.version.outputs.version }}
+        run: flutter build windows --release --build-name=${{ steps.version.outputs.version }} --dart-define=APP_VERSION=${{ steps.version.outputs.version }}
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -138,7 +137,7 @@ jobs:
 
   publish:
     needs: build
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.ref, 'refs/tags/v')
+    if: github.actor == 'Ankesh-Kumawat' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
